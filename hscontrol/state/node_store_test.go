@@ -1903,7 +1903,8 @@ func TestNodeStoreAdjacencyMatchesFullBuild(t *testing.T) {
 // HasNetworkChanges about it before updateChanges can let NodeStore
 // reuse peer adjacency across the write.
 var nodeFieldImpact = map[string]string{
-	"ID": "relation", "IPv4": "relation", "IPv6": "relation",
+	"CapVer": "payload",
+	"ID":     "relation", "IPv4": "relation", "IPv6": "relation",
 	"UserID": "relation", "User": "relation", "Tags": "relation",
 	"ApprovedRoutes": "relation", "Hostinfo": "relation",
 	"IsOnline": "election", "Unhealthy": "election",
