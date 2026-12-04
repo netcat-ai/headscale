@@ -205,6 +205,10 @@ type Node struct {
 	// returned by Connect as a "Connect ran" sentinel for its cleanup,
 	// and Disconnect logs it. Runtime-only.
 	SessionEpoch uint64 `gorm:"-"`
+
+	// CapVer is the node's own protocol capability version, learned from MapRequest.
+	// Zero until the first request; this runtime state never changes the database.
+	CapVer tailcfg.CapabilityVersion `gorm:"-"`
 }
 
 type Nodes []*Node

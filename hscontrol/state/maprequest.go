@@ -36,6 +36,7 @@ type mapRequestDelta struct {
 	// peerHostinfoChanged reports whether a Hostinfo field that peers read
 	// changed (see [peerHostinfo]). Only that forces a whole-node resend.
 	peerHostinfoChanged bool
+	capVerChanged       bool
 
 	// dnsMetadataChanged reports whether a Hostinfo field feeding the
 	// node's NextDNS device metadata (Hostname, OS) changed.
@@ -73,6 +74,7 @@ type mapRequestDelta struct {
 func (d mapRequestDelta) MarshalZerologObject(e *zerolog.Event) {
 	e.Bool("hostinfo.changed", d.hostinfoChanged).
 		Bool("hostinfo.peer_changed", d.peerHostinfoChanged).
+		Bool("capver.changed", d.capVerChanged).
 		Bool("routes.changed", d.routesChanged).
 		Bool("derp.changed", d.derpChanged).
 		Int("derp.old", int(d.oldDERP)).

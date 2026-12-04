@@ -334,3 +334,16 @@ Tests save comprehensive artefacts to `control_logs/{runID}/`. Read them
 in this order: server stderr, client stderr, MapResponse JSON, database
 snapshot. The full debugging workflow, heuristics, and failure patterns
 are documented in [`../cmd/hi/README.md`](../cmd/hi/README.md).
+
+## Native mixed-version handshake acceptance
+
+`container-netcat.yml` runs `funnel_native.py` with official SHA-256-pinned
+Tailscale 1.102.2 and 1.106.3 binaries in isolated userspace daemons. Failure
+cases covered are a viewer's capability leaking into its peer, mixed-version
+WireGuard handshake failure despite discovery working, and HTTP data transfer
+failing in either direction. The existing certificate and Funnel checks still
+run. No production state, OS TUN, or real DNS credentials are used.
+
+Pass `--legacy-bin-dir` and `--modern-bin-dir` alongside `--bin-dir` to repeat
+the workflow locally on Linux. `funnel-report.json` records versions and each
+capability, TSMP, HTTP, and Funnel check.

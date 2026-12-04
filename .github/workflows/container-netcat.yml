@@ -1,7 +1,7 @@
 name: Netcat container
 on:
   push:
-    branches: [main, codex/tencentcloud-dns, codex/headscale-funnel]
+    branches: [main, codex/tencentcloud-dns, codex/headscale-funnel, codex/headscale-peer-cap]
     paths: ["**/*.go", "go.*", "*.nix", "flake.lock", "flakehashes.json", ".github/workflows/container-netcat.yml", ".github/scripts/verify-netcat-image.py"]
   workflow_dispatch:
 permissions:
@@ -32,6 +32,8 @@ jobs:
         shell: nix develop --fallback --command bash -e {0}
         run: |
           go run ./cmd/vendorhash check
+          go generate ./hscontrol/types
+          git diff --exit-code -- hscontrol/types
           go test ./hscontrol/dns -count=1
       - name: Verify embedded Funnel with native clients
         shell: nix develop --fallback --command bash -e {0}
@@ -40,7 +42,22 @@ jobs:
           go build -o "$RUNNER_TEMP/funnel-bin/headscale" ./cmd/headscale
           go build -o "$RUNNER_TEMP/funnel-bin/tailscale" tailscale.com/cmd/tailscale
           go build -o "$RUNNER_TEMP/funnel-bin/tailscaled" tailscale.com/cmd/tailscaled
-          sudo "$(command -v python3)" integration/funnel_native.py --bin-dir "$RUNNER_TEMP/funnel-bin" --listen-port 443 --output "$RUNNER_TEMP/funnel-report.json"
+          for version in 1.102.2 1.106.3; do
+            curl --fail --silent --show-error --location --retry 2 \
+              "https://pkgs.tailscale.com/stable/tailscale_${version}_amd64.tgz" \
+              -o "$RUNNER_TEMP/tailscale_${version}_amd64.tgz"
+          done
+          cd "$RUNNER_TEMP"
+          echo 'ad2cde12f8de95f7b93a1e0401e652291c603d42b9d60a33fb1741eb38ab04d8  tailscale_1.102.2_amd64.tgz' | sha256sum -c -
+          echo 'ac5448a454988d2463aca4676ba90a930d4c810169c1fd691c20c046692435e2  tailscale_1.106.3_amd64.tgz' | sha256sum -c -
+          tar -xzf tailscale_1.102.2_amd64.tgz
+          tar -xzf tailscale_1.106.3_amd64.tgz
+          cd "$GITHUB_WORKSPACE"
+          sudo "$(command -v python3)" integration/funnel_native.py \
+            --bin-dir "$RUNNER_TEMP/funnel-bin" --listen-port 443 \
+            --legacy-bin-dir "$RUNNER_TEMP/tailscale_1.102.2_amd64" \
+            --modern-bin-dir "$RUNNER_TEMP/tailscale_1.106.3_amd64" \
+            --output "$RUNNER_TEMP/funnel-report.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

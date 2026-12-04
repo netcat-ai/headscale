@@ -10,6 +10,7 @@ removed even on failure. The JSON artifact contains checks and binary hashes.
 """
 import argparse
 import hashlib
+import http.server
 import ipaddress
 import json
 import os
@@ -34,6 +35,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bin-dir', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--modern-bin-dir', type=Path)
+    parser.add_argument('--legacy-bin-dir', type=Path)
     parser.add_argument('--listen-port', type=int, default=443)
     parser.add_argument('--transport-only', action='store_true')
     args = parser.parse_args()
@@ -138,8 +141,15 @@ def main():
         def nodes():
             return json.loads(run(hs+['nodes', 'list', '-o', 'json']).stdout)
 
+        def client_bins(name):
+            if name == 'modern':
+                return args.modern_bin_dir.resolve()
+            if name == 'outsider' and args.legacy_bin_dir:
+                return args.legacy_bin_dir.resolve()
+            return bins
+
         def client(name):
-            return [bins/'tailscale', '--socket', d/(name+'.sock')]
+            return [client_bins(name)/'tailscale', '--socket', d/(name+'.sock')]
 
         def status(name):
             return json.loads(run(client(name)+['status', '--json']).stdout)
@@ -156,7 +166,7 @@ def main():
             keypath.write_text(key)
             keypath.chmod(0o600)
             socks = free_port()
-            p = start([bins/'tailscaled', '--tun=userspace-networking', '--port=0',
+            p = start([client_bins(name)/'tailscaled', '--tun=userspace-networking', '--port=0',
                        '--socket='+str(d/(name+'.sock')), '--statedir='+str(d/name),
                        f'--socks5-server=127.0.0.1:{socks}'], name)
             eventually(name+'_local_socket', lambda: (d/(name+'.sock')).exists() and p.poll() is None)
@@ -403,6 +413,51 @@ log:
                 return result.returncode == 0 and result.stdout == '403'
 
             eventually('ordinary_authenticated_peer_cannot_ingress', unauthorized)
+            if args.modern_bin_dir:
+                modern_socks = add_client('modern')
+                report['mixed_client_versions'] = {
+                    name: run(client(name)+['version']).stdout.splitlines()[0]
+                    for name in ['outsider', 'modern']
+                }
+                ips = {name: status(name)['TailscaleIPs'][0] for name in ['outsider', 'modern']}
+                for viewer, peer in [('modern', 'outsider'), ('outsider', 'modern')]:
+                    expected = json.loads(run(client(peer)+['debug', 'netmap']).stdout)['SelfNode']['Cap']
+                    def peer_cap_matches(viewer=viewer, peer=peer, expected=expected):
+                        nm = json.loads(run(client(viewer)+['debug', 'netmap']).stdout)
+                        return any(ips[peer]+'/32' in n['Addresses'] and n['Cap'] == expected
+                                   for n in nm['Peers'])
+                    eventually(viewer+'_sees_actual_peer_cap', peer_cap_matches)
+                    eventually(viewer+'_mixed_version_tsmp', lambda viewer=viewer, peer=peer:
+                        run(client(viewer)+['ping', '--tsmp', '--c=1', '--timeout=3s', ips[peer]],
+                            timeout=5, check=False).returncode == 0)
+
+                class MixedHTTP(http.server.BaseHTTPRequestHandler):
+                    def do_GET(self):
+                        body = b'mixed-version-wireguard-ok'
+                        self.send_response(200)
+                        self.send_header('Content-Length', str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                    def log_message(self, *args):
+                        pass
+                mixed_http = http.server.ThreadingHTTPServer(('127.0.0.1', 0), MixedHTTP)
+                threading.Thread(target=mixed_http.serve_forever, daemon=True).start()
+                try:
+                    for name in ['outsider', 'modern']:
+                        run(client(name)+['serve', '--bg', '--http=18080',
+                                          'http://127.0.0.1:'+str(mixed_http.server_port)])
+                    for viewer, peer, socks in [('modern', 'outsider', modern_socks),
+                                                ('outsider', 'modern', outsider_socks)]:
+                        def http_ok(peer=peer, socks=socks):
+                            result = run(['curl', '-fsS', '--max-time', '5', '--socks5',
+                                          f'127.0.0.1:{socks}', '--noproxy', '',
+                                          f'http://{ips[peer]}:18080/'], timeout=7, check=False)
+                            return result.returncode == 0 and result.stdout == 'mixed-version-wireguard-ok'
+                        eventually(viewer+'_mixed_version_http', http_ok)
+                finally:
+                    mixed_http.shutdown()
+                    mixed_http.server_close()
+
             netmap = json.loads(run(client('target')+['debug', 'netmap']).stdout)
             entry = next(p for p in netmap['Peers'] if p['ID'] == identity['node_id'])
             entryips = [ipaddress.ip_interface(x).ip for x in entry['Addresses']]
