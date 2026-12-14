@@ -1,0 +1,103 @@
+name: Netcat container
+on:
+  push:
+    branches: [main, codex/conn25-magicip]
+    paths: ["**/*.go", "go.*", "*.nix", "flake.lock", "flakehashes.json", ".github/workflows/container-netcat.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: netcat-container-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    if: github.repository == 'netcat-ai/headscale'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: NixOS/nix-installer-action@v1.0.0
+      - uses: Mic92/hestia@v3.1.0
+      - name: Test DNS and MagicIP
+        shell: nix develop --fallback --command bash -e {0}
+        run: |
+          go run ./cmd/vendorhash check
+          go test ./hscontrol/dns -count=1
+          go test ./hscontrol/policy/v2 ./hscontrol/servertest -run 'TestMagicIP|TestNodeAttrs' -count=1
+      - name: Build and publish immutable candidate
+        id: publish
+        shell: nix develop --fallback --command bash -e {0}
+        env:
+          KO_DOCKER_REPO: ghcr.io/netcat-ai/headscale
+          KO_DEFAULTBASEIMAGE: gcr.io/distroless/base-debian13
+          CGO_ENABLED: "0"
+        run: |
+          test -z "$(git status --porcelain)"
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          ko build --bare --platform=linux/amd64,linux/arm64 \
+            --tags="sha-${GITHUB_SHA}" \
+            --image-label="org.opencontainers.image.source=https://github.com/netcat-ai/headscale" \
+            --image-label="org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --image-annotation="org.opencontainers.image.source=https://github.com/netcat-ai/headscale" \
+            ./cmd/headscale > "$RUNNER_TEMP/published.txt"
+          image="$(cat "$RUNNER_TEMP/published.txt")"
+          [[ "$image" =~ ^ghcr.io/netcat-ai/headscale:sha-${GITHUB_SHA}@sha256:[0-9a-f]{64}$ ]]
+          image="${KO_DOCKER_REPO}@${image##*@}"
+          [[ "$image" =~ ^ghcr.io/netcat-ai/headscale@sha256:[0-9a-f]{64}$ ]]
+          printf '%s\n' "$image" > "$RUNNER_TEMP/image.txt"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          printf 'Candidate: `%s`\n\nRevision: `%s`\n' "$image" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: image-reference
+          path: ${{ runner.temp }}/image.txt
+          retention-days: 90
+  verify:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify image and MagicIP policy
+        env:
+          CANDIDATE_IMAGE: ${{ needs.build.outputs.image }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          docker pull "$CANDIDATE_IMAGE"
+          test "$(docker image inspect --format '{{.Architecture}}' "$CANDIDATE_IMAGE")" = "$EXPECTED_ARCH"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$CANDIDATE_IMAGE")" = "$GITHUB_SHA"
+          docker run --rm "$CANDIDATE_IMAGE" version
+          docker run -i --rm "$CANDIDATE_IMAGE" check policy - <<'POLICY'
+          {
+            "tagOwners": {"tag:connector":[]},
+            "nodeAttrs":[{"target":["tag:connector","100.64.0.1"], "app":{"tailscale.com/app-connectors":[
+              {"name":"demo","mode":"magicip","domains":["example.com"],"connectors":["tag:connector"]}
+            ]}}],
+            "grants":[{"src":["100.64.0.1"],"dst":["appc:demo"],"ip":["tcp:443"]}]
+          }
+          POLICY
