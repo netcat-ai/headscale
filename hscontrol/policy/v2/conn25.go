@@ -71,11 +71,11 @@ func (g *Grant) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 }
 
 // MarshalJSONTo preserves the policy syntax even after the grant was compiled.
-func (g Grant) MarshalJSONTo(enc *jsontext.Encoder) error {
+func (g *Grant) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain Grant
 
 	if len(g.AppDestinations) == 0 {
-		return json.MarshalEncode(enc, plain(g))
+		return json.MarshalEncode(enc, (*plain)(g))
 	}
 
 	dst := make([]string, 0, len(g.Destinations)+len(g.AppDestinations))
@@ -88,10 +88,10 @@ func (g Grant) MarshalJSONTo(enc *jsontext.Encoder) error {
 	}
 
 	return json.MarshalEncode(enc, struct {
-		plain
+		*plain
 
 		Dst []string `json:"dst"`
-	}{plain(g), dst})
+	}{(*plain)(g), dst})
 }
 
 func (p *Policy) magicIPConnectors() (map[string]Aliases, error) {

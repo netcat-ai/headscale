@@ -1915,7 +1915,7 @@ func (pm *PolicyManager) ViaRoutesForPeer(viewer, peer types.NodeView) types.Via
 	}
 
 	// Only via grants can add to the result, and ACLs never carry via.
-	if !slices.ContainsFunc(pm.pol.Grants, Grant.HasVia) {
+	if !slices.ContainsFunc(pm.pol.Grants, func(g Grant) bool { return g.HasVia() }) {
 		return result
 	}
 
