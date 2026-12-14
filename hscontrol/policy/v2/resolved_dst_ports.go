@@ -3,7 +3,6 @@ package v2
 import (
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/juanfont/headscale/hscontrol/types"
 	"tailscale.com/tailcfg"
@@ -30,10 +29,7 @@ func (pol *Policy) checkResolvedDstPorts(
 	users types.Users,
 	nodes views.Slice[types.NodeView],
 ) error {
-	grants := slices.Clip(pol.Grants)
-	for _, acl := range pol.ACLs {
-		grants = append(grants, aclToGrants(acl)...)
-	}
+	grants := pol.filterGrants()
 
 	var (
 		total  int64

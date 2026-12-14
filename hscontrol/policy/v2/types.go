@@ -1174,6 +1174,11 @@ func (ve ProtocolPort) MarshalJSON() ([]byte, error) {
 	}
 
 	portStr := strings.Join(portParts, ",")
+	// A bare port such as "443" already covers all protocols. The
+	// policy parser rejects an explicit "*:" prefix.
+	if ve.Protocol == ProtocolNameWildcard {
+		return json.Marshal(portStr)
+	}
 
 	// Combine protocol and ports
 	result := fmt.Sprintf("%s:%s", ve.Protocol, portStr)
@@ -2010,9 +2015,9 @@ type ACL struct {
 }
 
 type Grant struct {
-	// TODO(kradalby): Validate grant src/dst according to ts docs
-	Sources      Aliases `json:"src"`
-	Destinations Aliases `json:"dst"`
+	Sources         Aliases  `json:"src"`
+	Destinations    Aliases  `json:"dst"`
+	AppDestinations []string `json:"-"` // appc: destinations, never resolved as IPs
 
 	// TODO(kradalby): validate that either of these fields are included
 	InternetProtocols []ProtocolPort     `json:"ip,omitempty"`
@@ -2039,8 +2044,8 @@ func (g Grant) appPart() (Grant, bool) {
 	return Grant{Sources: g.Sources, Destinations: g.Destinations, App: g.App}, true
 }
 
-// NodeAttrGrant attaches Tailscale node capabilities (and/or an IP-pool
-// preference) to every node selected by Targets. The Targets aliases are
+// NodeAttrGrant attaches node capabilities, application definitions or an
+// IP pool preference to the nodes selected by Targets. The Targets aliases are
 // resolved exactly like ACL/grant sources, so users, groups, tags, hosts,
 // prefixes, autogroup:member, autogroup:tagged, and "*" are all valid.
 //
@@ -2050,6 +2055,7 @@ type NodeAttrGrant struct {
 	Targets Aliases        `json:"target"`
 	Attrs   []nodecap.Cap  `json:"attr,omitempty"`
 	IPPool  []netip.Prefix `json:"ipPool,omitempty"`
+	App     *NodeApps      `json:"app,omitzero"`
 }
 
 // aclToGrants converts an [ACL] rule to one or more equivalent [Grant] rules.
@@ -2186,6 +2192,10 @@ type Policy struct {
 	// DERPMap changes the DERP map served to every node, as a Tailscale
 	// policy's derpMap does; see [validateDERPMap].
 	DERPMap *tailcfg.DERPMap `json:"derpMap,omitempty"`
+
+	// Derived once after validation. Re-resolve connector tags at each
+	// compile so nodes can join and leave without a policy edit.
+	conn25Grants []Grant
 
 	// nodesByTag is set only on the copy [Policy.withNodesByTag] makes for
 	// one compile, and indexes the nodes that compile resolves against.
@@ -2857,7 +2867,25 @@ func (p *Policy) validate() error {
 		}
 	}
 
+	apps, appErr := p.magicIPConnectors()
+	if appErr != nil {
+		errs = append(errs, appErr)
+	}
+
 	for _, grant := range p.Grants {
+		for _, name := range grant.AppDestinations {
+			connectors, ok := apps[name]
+			if !ok && appErr == nil {
+				errs = append(errs, fmt.Errorf("%w: unknown application appc:%s", errMagicIP, name))
+			}
+
+			dstPorts += int64(len(connectors)) * int64(len(grant.InternetProtocols))
+		}
+
+		if len(grant.AppDestinations) > 0 && (len(grant.App) > 0 || len(grant.Via) > 0) {
+			errs = append(errs, fmt.Errorf("%w: appc: destinations require ip without app or via", errMagicIP))
+		}
+
 		// Validate that grants have at least ip or app
 		hasIP := len(grant.InternetProtocols) > 0
 		hasApp := len(grant.App) > 0
@@ -3061,6 +3089,10 @@ func (p *Policy) validate() error {
 		}
 
 		for _, attr := range na.Attrs {
+			if attr == conn25Apps || attr == conn25Pools || attr == nodecap.Conn25Connector {
+				errs = append(errs, fmt.Errorf("%w: use nodeAttrs.app to configure %q", errMagicIP, attr))
+			}
+
 			issue, ok := nodeAttrUnsupportedCaps[attr]
 			if ok {
 				errs = append(errs, fmt.Errorf("%w: %q tracked in %s", ErrNodeAttrUnsupported, attr, issue))
@@ -3162,6 +3194,7 @@ func (p *Policy) validate() error {
 		return multierr.New(errs...)
 	}
 
+	p.conn25Grants = p.appConnectorGrants(apps)
 	p.validated = true
 
 	return nil
@@ -3474,6 +3507,10 @@ func (u *SSHUser) UnmarshalJSON(b []byte) error {
 // Grant "app" values are opaque capability payloads handed to peers verbatim,
 // not policy schema, so they are left untouched.
 func stripMetadataMembers(v *hujson.Value) {
+	stripPolicyMetadata(v, false)
+}
+
+func stripPolicyMetadata(v *hujson.Value, inGrant bool) {
 	switch val := v.Value.(type) {
 	case *hujson.Object:
 		kept := val.Members[:0]
@@ -3484,8 +3521,10 @@ func stripMetadataMembers(v *hujson.Value) {
 				continue
 			}
 
-			if !isString || name.String() != "app" {
-				stripMetadataMembers(&val.Members[i].Value)
+			// nodeAttrs.app has a schema, whereas grants.app is opaque.
+			field := strings.ReplaceAll(strings.ReplaceAll(name.String(), "_", ""), "-", "")
+			if !inGrant || !strings.EqualFold(field, "app") {
+				stripPolicyMetadata(&val.Members[i].Value, strings.EqualFold(field, "grants"))
 			}
 
 			kept = append(kept, val.Members[i])
@@ -3495,7 +3534,7 @@ func stripMetadataMembers(v *hujson.Value) {
 
 	case *hujson.Array:
 		for i := range val.Elements {
-			stripMetadataMembers(&val.Elements[i])
+			stripPolicyMetadata(&val.Elements[i], inGrant)
 		}
 	}
 }

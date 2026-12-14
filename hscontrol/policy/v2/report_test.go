@@ -990,10 +990,12 @@ func TestExplainPlacesTwiceInEveryObject(t *testing.T) {
 	// The members of each object, %s, in a whole policy; a field of it and
 	// a value for that field.
 	documents := map[string]struct{ doc, members, field, value string }{
-		"":                          {`{%s}`, `"groups":{}`, "acls", `[]`},
-		"acls/*":                    {`{"acls":[{%s}]}`, `"action":"accept","src":["*"],"dst":["*:*"]`, "proto", `"tcp"`},
-		"grants/*":                  {`{"grants":[{%s}]}`, `"src":["*"],"dst":["*"],"ip":["*"]`, "via", `[]`},
-		"nodeAttrs/*":               {`{"nodeAttrs":[{%s}]}`, `"target":["*"]`, "attr", `[]`},
+		"":                {`{%s}`, `"groups":{}`, "acls", `[]`},
+		"acls/*":          {`{"acls":[{%s}]}`, `"action":"accept","src":["*"],"dst":["*:*"]`, "proto", `"tcp"`},
+		"grants/*":        {`{"grants":[{%s}]}`, `"src":["*"],"dst":["*"],"ip":["*"]`, "via", `[]`},
+		"nodeAttrs/*":     {`{"nodeAttrs":[{%s}]}`, `"target":["*"]`, "attr", `[]`},
+		"nodeAttrs/*/app": {`{"nodeAttrs":[{"target":["*"],"app":{%s}}]}`, ``, "tailscale.com/app-connectors", `[]`},
+		"nodeAttrs/*/app/tailscale.com/app-connectors/*": {`{"nodeAttrs":[{"target":["*"],"app":{"tailscale.com/app-connectors":[{%s}]}}]}`, `"name":"demo"`, "mode", `"magicip"`},
 		"autoApprovers":             {`{"autoApprovers":{%s}}`, `"routes":{}`, "exitNode", `[]`},
 		"ssh/*":                     {`{"ssh":[{%s}]}`, `"action":"accept","src":["autogroup:member"],"dst":["autogroup:self"],"users":["root"]`, "acceptEnv", `[]`},
 		"tests/*":                   {`{"tests":[{%s}]}`, `"src":"alice@","accept":["alice@:22"]`, "deny", `[]`},

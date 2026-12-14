@@ -263,6 +263,17 @@ func (pol *Policy) compileNodeAttrs(
 		return empty, nil
 	}
 
+	var pools []tailcfg.RawMessage
+
+	if slices.ContainsFunc(pol.NodeAttrs, func(na NodeAttrGrant) bool { return na.App != nil }) {
+		var err error
+
+		pools, err = magicIPPools()
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	result := make(map[types.NodeID]tailcfg.NodeCapMap)
 	stamp := func(id types.NodeID, attr nodecap.Cap) {
 		capMap, ok := result[id]
@@ -292,7 +303,15 @@ func (pol *Policy) compileNodeAttrs(
 
 	nodeList := make([]nodeIPs, 0, nodes.Len())
 	for _, n := range nodes.All() {
-		nodeList = append(nodeList, nodeIPs{id: n.ID(), ips: n.IPs()})
+		ips := n.IPs()
+		if pools != nil {
+			err := checkMagicIPPools(n, ips)
+			if err != nil {
+				return nil, err
+			}
+		}
+
+		nodeList = append(nodeList, nodeIPs{id: n.ID(), ips: ips})
 	}
 
 	if pol.RandomizeClientPort {
@@ -302,7 +321,7 @@ func (pol *Policy) compileNodeAttrs(
 	}
 
 	for _, na := range pol.NodeAttrs {
-		if len(na.Attrs) == 0 {
+		if len(na.Attrs) == 0 && na.App == nil {
 			continue
 		}
 
@@ -315,6 +334,14 @@ func (pol *Policy) compileNodeAttrs(
 			continue
 		}
 
+		var apps []tailcfg.RawMessage
+		if na.App != nil {
+			apps, err = na.App.magicIPValues()
+			if err != nil {
+				return nil, err
+			}
+		}
+
 		for _, ni := range nodeList {
 			if !slices.ContainsFunc(ni.ips, resolved.Contains) {
 				continue
@@ -323,10 +350,30 @@ func (pol *Policy) compileNodeAttrs(
 			for _, attr := range na.Attrs {
 				stamp(ni.id, attr)
 			}
+
+			// Deliver the DNS routes only to the selected clients and
+			// connectors. Overlapping targets still get exactly one pool.
+			if len(apps) > 0 {
+				stamp(ni.id, conn25Apps)
+				caps := result[ni.id]
+				caps[conn25Apps] = append(caps[conn25Apps], apps...)
+				caps[conn25Pools] = pools
+			}
 		}
 	}
 
 	return result, nil
+}
+
+// filterGrants is the common input to the compiler and its size check.
+// Clip so appending derived rules never writes into shared policy storage.
+func (pol *Policy) filterGrants() []Grant {
+	grants := append(slices.Clip(pol.Grants), pol.conn25Grants...)
+	for _, acl := range pol.ACLs {
+		grants = append(grants, aclToGrants(acl)...)
+	}
+
+	return grants
 }
 
 // compileGrants resolves all policy grants into [compiledGrant] structs.
@@ -342,12 +389,7 @@ func (pol *Policy) compileGrants(
 		return nil
 	}
 
-	// Clip so the appends below allocate: callers share pol, and writing
-	// into its spare capacity races between them.
-	grants := slices.Clip(pol.Grants)
-	for _, acl := range pol.ACLs {
-		grants = append(grants, aclToGrants(acl)...)
-	}
+	grants := pol.filterGrants()
 
 	compiled := make([]compiledGrant, 0, len(grants))
 	srcs := sourceCache{}

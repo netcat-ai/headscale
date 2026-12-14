@@ -251,6 +251,71 @@ configuration and attributes. At least the following node attributes are current
 }
 ```
 
+## MagicIP app connectors (Conn25)
+
+[MagicIP mode](https://tailscale.com/docs/features/app-connectors/magicip-mode) routes a public application's
+domains through a Linux connector. Each client allocates local addresses for DNS answers. Two names that share an
+origin IP can receive distinct MagicIPs. No origin IPs need approval as subnet routes.
+
+!!! warning "Alpha feature"
+
+    Use trusted clients and public destinations only. Treat the connector as an exit node for security purposes.
+    Use a dedicated connector and check for other rules that keep it visible to clients. Tailscale 1.107.93 stores
+    the allowed ports when it creates a transit mapping. Policy changes apply to new mappings. An old mapping can
+    still carry traffic after grant removal if another rule keeps the peers connected. For immediate revocation,
+    isolate the connector from the affected clients and verify that traffic has stopped.
+
+Merge the relevant entries into your existing policy. This example covers GitHub web traffic on port 443.
+Replace the example user and assign the connector tag to the Linux node.
+
+```json title="policy.json"
+{
+  "groups": {"group:github-users": ["alice@example.com"]},
+  "tagOwners": {"tag:github-connector": []},
+  "nodeAttrs": [
+    {
+      "target": ["*"],
+      "app": {
+        "tailscale.com/app-connectors": [
+          {
+            "name": "github",
+            "mode": "magicip",
+            "domains": ["github.com", "*.github.com", "*.githubusercontent.com", "github.githubassets.com"],
+            "connectors": ["tag:github-connector"]
+          }
+        ]
+      }
+    }
+  ],
+  "grants": [
+    {"src": ["group:github-users"], "dst": ["appc:github"], "ip": ["tcp:443", "udp:443"]}
+  ]
+}
+```
+
+- Use a unique lowercase DNS label for each app name. Use the apex and a wildcard to cover both a domain and its
+  subdomains. Keep overlapping DNS suffixes in one app. Each connector must have a tag declared in `tagOwners`.
+- The `["*"]` target distributes app definitions to all nodes. For a staged Headscale rollout, target just the
+  intended clients and the connector tag. Only explicit `appc:<name>` destinations grant app
+  access. Clients without access may lose DNS resolution for those domains. Include all intended users before
+  enabling the app.
+- Use `ip` to specify application ports. A grant to an app makes its connectors visible to the source without
+  opening their own service ports. Omit `via` and `app` from these grants. To allow SSH to the GitHub service on
+  port 22, add `tcp:22` to the application grant.
+- Headscale supplies a single set of pools for the tailnet. Reserve `87.81.192.0/20` and `2606:b740:0:c025::/64`
+  for MagicIPs and `169.254.64.0/20` and `fd25:6d61:6769:6300::/64` for transit. Overlaps with node addresses or
+  approved non-default routes prevent activation.
+
+Use Conn25-capable Tailscale builds on both ends. Enable IPv4 and IPv6 forwarding on the tagged Linux connector,
+run `tailscale set --advertise-connector` there, and ensure its DNS reaches the real origin. Clients must use
+Tailscale DNS. Remove any competing DNS rewrite for the same domains on the test path.
+
+Check the merged policy with `headscale check policy policy.json`. After applying it, run
+`tailscale debug localapi GET /localapi/v0/conn25/state` on both ends. Look for `"configured":true`, then resolve
+`github.com` on an authorized client and check that its address is in the MagicIP pool. Verify HTTPS with
+`curl -I https://github.com/` and check the mapping on the connector. A configured client alone does not prove that
+the connector can reach the origin.
+
 ## Network-wide policy options
 
 The following options are applied for the entire tailnet. Consider [node attributes](#node-attributes) for a more
